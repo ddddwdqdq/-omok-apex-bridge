@@ -1,0 +1,60 @@
+
+name: Deploy OMOK APEX with NNUE
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Prepare website
+        run: |
+          mkdir -p dist
+          cp index.html dist/
+          cp rapfi-worker.js dist/
+          cp rapfi-single-simd128.js dist/
+          cp rapfi-single-simd128.wasm dist/
+
+          curl -L --fail --retry 3 \
+            "https://github.com/brianhliou/rapfi-wasm/releases/download/v0.1.0/rapfi-single-simd128.data" \
+            -o dist/rapfi-single-simd128.data
+
+          SIZE=$(wc -c < dist/rapfi-single-simd128.data)
+          echo "NNUE size: $SIZE"
+
+          test "$SIZE" -eq 40382079
+
+          touch dist/.nojekyll
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist
+
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
