@@ -1,7 +1,6 @@
 
 const ENGINE_JS = "./rapfi-single-simd128.js";
-const ENGINE_DATA =
-  "https://github.com/brianhliou/rapfi-wasm/releases/download/v0.1.0/rapfi-single-simd128.data";
+const ENGINE_DATA = "https://github.com/brianhliou/rapfi-wasm/releases/download/v0.1.0/rapfi-single-simd128.data";
 
 let engine = null;
 let initPromise = null;
@@ -36,14 +35,12 @@ function initialize() {
         if (file.endsWith(".data")) return ENGINE_DATA;
         return new URL(file, self.location.href).href;
       },
-
       onReceiveStdout: line => {
         const m = String(line).trim().match(/^(\d+)\s*,\s*(\d+)$/);
         if (!m || !pending) return;
 
         const x = Number(m[1]);
         const y = Number(m[2]);
-
         if (x < 0 || x > 14 || y < 0 || y > 14) return;
 
         const job = pending;
@@ -60,7 +57,6 @@ function initialize() {
           side: job.side
         });
       },
-
       onReceiveStderr: line => {
         emit("log", { message: String(line) });
       }
@@ -119,9 +115,7 @@ function boardCommands(board, side, rule) {
   return [
     "START 15",
     `INFO rule ${ruleCode(rule)}`,
-    ...stones.map(
-      s => `BOARD ${s.x},${s.y},${s.field}`
-    ),
+    ...stones.map(s => `BOARD ${s.x},${s.y},${s.field}`),
     "DONE"
   ];
 }
@@ -146,23 +140,16 @@ self.onmessage = async event => {
       side: msg.side
     };
 
-    emit("thinking", {
-      requestId: msg.requestId
-    });
+    emit("thinking", { requestId: msg.requestId });
 
     for (const command of boardCommands(
-      msg.board,
-      msg.side,
-      msg.rule
+      msg.board, msg.side, msg.rule
     )) {
       rapfi.sendCommand(command);
     }
 
     setTimeout(() => {
-      if (
-        pending &&
-        pending.requestId === msg.requestId
-      ) {
+      if (pending && pending.requestId === msg.requestId) {
         pending = null;
         emit("error", {
           requestId: msg.requestId,
