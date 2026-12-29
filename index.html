@@ -3,56 +3,94 @@
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OMOK APEX Bridge</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OMOK APEX</title>
 <style>
-body { background:#111827; color:white; font-family:Arial; padding:20px; }
-h2 { color:#60a5fa; }
-#status { color:#facc15; }
-pre { background:#1f2937; padding:12px; white-space:pre-wrap; overflow-wrap:anywhere; }
+body{background:#111827;color:white;font-family:Arial;padding:20px}
+h2{color:#60a5fa}
+.panel{background:#1f2937;padding:14px;border-radius:12px;margin:12px 0}
+#status{color:#facc15}
+#move{font-size:32px;color:#86efac;font-weight:bold}
+pre{white-space:pre-wrap;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
-<h2>OMOK APEX</h2>
+<h2>OMOK APEX · RAPFI</h2>
+<div class="panel">
 <p id="status">Firebase 연결 중...</p>
-<p>수신된 보드:</p>
+<p id="engine">Rapfi 준비 중...</p>
+</div>
+<div class="panel">
+추천 좌표
+<div id="move">-</div>
+<p id="detail">보드 대기 중</p>
+</div>
+<div class="panel">
+수신 보드
 <pre id="board">대기 중...</pre>
+</div>
 
 <script type="module">
-import { initializeApp } from
-"https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
-import { getAuth, signInAnonymously } from
-"https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
-import { getDatabase, ref, onValue } from
-"https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js";
+import{initializeApp}from"https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
+import{getAuth,signInAnonymously}from"https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
+import{getDatabase,ref,onValue,set}from"https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js";
 
-const firebaseConfig = {
-  apiKey: "AIzaSyDH_gpqAsAZrTFYgUrjK5BuHllYeH036VA",
-  authDomain: "omok-apex-bridge.firebaseapp.com",
-  databaseURL: "https://omok-apex-bridge-default-rtdb.asia-southeast1.firebasedatabase.app",
-  projectId: "omok-apex-bridge",
-  storageBucket: "omok-apex-bridge.firebasestorage.app",
-  messagingSenderId: "846132492690",
-  appId: "1:846132492690:web:5f83ca636082a0c72ea94b"
+const config={
+apiKey:"AIzaSyDH_gpqAsAZrTFYgUrjK5BuHllYeH036VA",
+authDomain:"omok-apex-bridge.firebaseapp.com",
+databaseURL:"https://omok-apex-bridge-default-rtdb.asia-southeast1.firebasedatabase.app",
+projectId:"omok-apex-bridge",
+storageBucket:"omok-apex-bridge.firebasestorage.app",
+messagingSenderId:"846132492690",
+appId:"1:846132492690:web:5f83ca636082a0c72ea94b"
 };
 
-try {
-  const app = initializeApp(firebaseConfig);
-  const auth = getAuth(app);
-  const db = getDatabase(app);
+const $=id=>document.getElementById(id);
+let db,lastId=null;
+const worker=new Worker("./rapfi-worker.js");
 
-  await signInAnonymously(auth);
-  document.getElementById("status").textContent =
-    "Firebase 연결 성공 · 보드 대기 중";
+worker.onmessage=async e=>{
+const d=e.data;
+if(d.type==="ready")$("engine").textContent="Rapfi 준비 완료";
+if(d.type==="thinking")$("engine").textContent="분석 중...";
+if(d.type==="error")$("engine").textContent="엔진 오류: "+d.message;
+if(d.type==="result"){
+$("move").textContent=d.coord;
+$("detail").textContent="분석 완료 · 자동 착수 안 함";
+$("engine").textContent="추천 완료";
+await set(ref(db,"omok_apex/result"),{
+requestId:d.requestId,
+coord:d.coord,
+x:d.x,y:d.y,side:d.side,updatedAt:Date.now()
+});
+}
+};
 
-  onValue(ref(db, "omok_apex/board"), snapshot => {
-    const data = snapshot.val();
-    document.getElementById("board").textContent =
-      data ? JSON.stringify(data, null, 2) : "아직 보드가 없습니다.";
-  });
-} catch (error) {
-  document.getElementById("status").textContent =
-    "오류: " + error.message;
+try{
+const app=initializeApp(config);
+const auth=getAuth(app);
+db=getDatabase(app);
+await signInAnonymously(auth);
+$("status").textContent="Firebase 연결 성공 · 보드 대기 중";
+
+onValue(ref(db,"omok_apex/board"),snap=>{
+const d=snap.val();
+if(!d||typeof d.board!=="string"||d.board.length!==225)return;
+if(d.requestId===lastId)return;
+lastId=d.requestId;
+$("board").textContent=d.board.match(/.{1,15}/g).join("\n");
+$("move").textContent="...";
+$("detail").textContent="보드 수신";
+worker.postMessage({
+type:"board",
+board:d.board,
+side:d.side,
+rule:d.rule,
+requestId:d.requestId
+});
+});
+}catch(e){
+$("status").textContent="오류: "+e.message;
 }
 </script>
 </body>
