@@ -25,7 +25,7 @@ function error(message) {
 }
 
 async function downloadData() {
-  log("GitHub Pages NNUE 다운로드 시작");
+  log("NNUE 다운로드 시작");
 
   const response = await fetch(DATA_URL, {
     method: "GET",
@@ -42,7 +42,8 @@ async function downloadData() {
 
   if (buffer.byteLength !== DATA_SIZE) {
     throw new Error(
-      "NNUE 크기 불일치: " + buffer.byteLength
+      "NNUE 크기 불일치: " + buffer.byteLength +
+      " / " + DATA_SIZE
     );
   }
 
@@ -81,36 +82,38 @@ async function initialize() {
 
         onReceiveStdout(line) {
           const text = String(line).trim();
-
           if (!text) return;
 
           log("Rapfi: " + text);
 
           const match = text.match(/^(\d+)\s*,\s*(\d+)$/);
 
-          if (match && currentJob) {
-            const x = Number(match[1]);
-            const y = Number(match[2]);
+          if (!match || !currentJob) return;
 
-            if (
-              x >= 0 && x < 15 &&
-              y >= 0 && y < 15
-            ) {
-              const coord =
-                String.fromCharCode(65 + x) + (y + 1);
+          const x = Number(match[1]);
+          const y = Number(match[2]);
 
-              postMessage({
-                type: "result",
-                requestId: currentJob.requestId,
-                coord: coord,
-                x: x,
-                y: y
-              });
-
-              currentJob = null;
-              busy = false;
-            }
+          if (
+            x < 0 || x >= 15 ||
+            y < 0 || y >= 15
+          ) {
+            return;
           }
+
+          const job = currentJob;
+          const coord =
+            String.fromCharCode(65 + x) + (y + 1);
+
+          currentJob = null;
+          busy = false;
+
+          postMessage({
+            type: "result",
+            requestId: job.requestId,
+            coord: coord,
+            x: x,
+            y: y
+          });
         },
 
         onReceiveStderr(line) {
@@ -137,12 +140,7 @@ async function initialize() {
 
     } catch (e) {
       engine = null;
-
-      error(
-        "초기화 실패: " +
-        (e.message || String(e))
-      );
-
+      error("초기화 실패: " + (e.message || String(e)));
       throw e;
 
     } finally {
@@ -162,31 +160,32 @@ function analyze(job) {
     throw new Error("이전 분석 진행 중");
   }
 
+  if (
+    typeof job.board !== "string" ||
+    job.board.length !== 225 ||
+    !/^[.bw]{225}$/.test(job.board)
+  ) {
+    throw new Error("잘못된 보드 데이터");
+  }
+
+  const side = Number(job.side) === 2 ? 2 : 1;
+  const rule = String(job.rule || "freestyle").toLowerCase();
+
+  const ruleNumber =
+    rule === "korean" || rule === "renju" ? 4 :
+    rule === "standard" ? 1 : 0;
+
   busy = true;
   currentJob = job;
 
   try {
-    if (
-      typeof job.board !== "string" ||
-      job.board.length !== 225
-    ) {
-      throw new Error("잘못된 보드 데이터");
-    }
-
-    const side = Number(job.side) === 2 ? 2 : 1;
-
-    const rule = String(
-      job.rule || "freestyle"
-    ).toLowerCase();
-
-    const ruleNumber =
-      rule === "korean" || rule === "renju" ? 4 :
-      rule === "standard" ? 1 : 0;
-
     engine.sendCommand("START 15");
     engine.sendCommand("INFO rule " + ruleNumber);
     engine.sendCommand("INFO timeout_turn 3000");
-    engine.sendCommand("BOARD");
+
+    // 중요:
+    // BOARD부터 DONE까지 한 번의 입력으로 전달한다.
+    const commands = ["BOARD"];
 
     for (let y = 0; y < 15; y++) {
       for (let x = 0; x < 15; x++) {
@@ -194,22 +193,19 @@ function analyze(job) {
 
         if (stone === ".") continue;
 
-        if (stone !== "b" && stone !== "w") {
-          throw new Error("잘못된 돌 데이터");
-        }
-
         const color = stone === "b" ? 1 : 2;
         const field = color === side ? 1 : 2;
 
-        engine.sendCommand(
-          `${x},${y},${field}`
-        );
+        commands.push(`${x},${y},${field}`);
       }
     }
 
-    engine.sendCommand("DONE");
+    commands.push("DONE");
 
-    log("보드 전달 완료. 분석 응답 대기");
+    log("BOARD 전체 입력 전송");
+    engine.sendCommand(commands.join("\n"));
+
+    log("Rapfi 분석 명령 처리 완료");
 
   } catch (e) {
     currentJob = null;
@@ -235,10 +231,7 @@ self.onmessage = async (event) => {
       analyze(msg);
 
     } catch (e) {
-      error(
-        "분석 실패: " +
-        (e.message || String(e))
-      );
+      error("분석 실패: " + (e.message || String(e)));
     }
   }
 };
