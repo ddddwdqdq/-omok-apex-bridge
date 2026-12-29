@@ -4,111 +4,75 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#10131c">
 <title>OMOK APEX</title>
-
 <style>
-* {
-  box-sizing: border-box;
-}
-
 body {
   margin: 0;
   padding: 20px;
   background: #10131c;
-  color: #eeeeee;
-  font-family: -apple-system, BlinkMacSystemFont, Arial, sans-serif;
+  color: #eee;
+  font-family: Arial, sans-serif;
 }
-
 .container {
   max-width: 600px;
   margin: auto;
 }
-
-h1 {
-  font-size: 25px;
-  margin-bottom: 5px;
-}
-
-.subtitle {
-  color: #8994a8;
-  font-size: 13px;
-  margin-bottom: 22px;
-}
-
 .panel {
   background: #1b2130;
   border: 1px solid #30394c;
-  border-radius: 13px;
+  border-radius: 12px;
   padding: 16px;
   margin-bottom: 14px;
 }
-
-.panel-title {
-  font-size: 13px;
+.label {
   color: #aab5c8;
+  font-size: 13px;
   margin-bottom: 12px;
 }
-
 #status {
-  font-size: 16px;
-  font-weight: bold;
   color: #65e6a0;
+  font-weight: bold;
 }
-
 #recommendation {
   font-size: 34px;
   font-weight: bold;
   color: #65e6a0;
-  margin: 5px 0;
 }
-
 #logs {
-  height: 230px;
+  height: 250px;
   overflow-y: auto;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
   font-family: monospace;
   font-size: 12px;
   line-height: 1.6;
-  color: #b9c5d8;
-}
-
-.small {
-  color: #8793a8;
-  font-size: 12px;
 }
 </style>
 </head>
-
 <body>
-<div class="container">
 
-  <h1>OMOK APEX</h1>
-  <div class="subtitle">Rapfi Gomoku Analysis Bridge</div>
+<div class="container">
+  <h2>OMOK APEX</h2>
 
   <div class="panel">
-    <div class="panel-title">ENGINE STATUS</div>
+    <div class="label">ENGINE STATUS</div>
     <div id="status">시작 중</div>
   </div>
 
   <div class="panel">
-    <div class="panel-title">BEST MOVE</div>
+    <div class="label">BEST MOVE</div>
     <div id="recommendation">대기 중</div>
-    <div id="requestInfo" class="small"></div>
   </div>
 
   <div class="panel">
-    <div class="panel-title">ENGINE LOG</div>
+    <div class="label">ENGINE LOG</div>
     <div id="logs"></div>
   </div>
-
 </div>
 
 <script type="module">
-
 import { initializeApp }
-  from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
+from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
 
 import {
   getDatabase,
@@ -116,18 +80,13 @@ import {
   onValue,
   set
 } from
-  "https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js";
+"https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js";
 
 import {
   getAuth,
   signInAnonymously
 } from
-  "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
-
-
-/* =================================
-   FIREBASE CONFIG
-================================= */
+"https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyDH_gpqAsAZrTFYgUrjK5BuHllYeH036VA",
@@ -141,372 +100,160 @@ const firebaseConfig = {
   measurementId: "G-9YPFVE1VXP"
 };
 
-
-/* =================================
-   DOM
-================================= */
-
-const statusEl =
-  document.getElementById("status");
-
-const logsEl =
-  document.getElementById("logs");
-
-const recommendationEl =
-  document.getElementById("recommendation");
-
-const requestInfoEl =
-  document.getElementById("requestInfo");
-
-
-/* =================================
-   UI FUNCTIONS
-================================= */
+const $ = id => document.getElementById(id);
 
 function log(message) {
-  const time = new Date().toLocaleTimeString();
+  $("logs").textContent +=
+    "[" + new Date().toLocaleTimeString() + "] " +
+    message + "\n";
 
-  logsEl.textContent +=
-    "[" + time + "] " + String(message) + "\n";
-
-  logsEl.scrollTop = logsEl.scrollHeight;
+  $("logs").scrollTop = $("logs").scrollHeight;
 }
 
-function setStatus(message, color) {
-  statusEl.textContent = message;
-
-  if (color) {
-    statusEl.style.color = color;
-  }
+function status(message) {
+  $("status").textContent = message;
 }
-
-function showRecommendation(coord) {
-  recommendationEl.textContent = coord;
-}
-
-
-/* =================================
-   FIREBASE INITIALIZATION
-================================= */
 
 const app = initializeApp(firebaseConfig);
-
 const db = getDatabase(app);
-
 const auth = getAuth(app);
 
+const worker = new Worker("./rapfi-worker.js");
 
-/* =================================
-   RAPFI WORKER
-================================= */
-
-let worker;
-
-let engineReady = false;
-
+let ready = false;
 let activeRequestId = null;
+let lastRequestId = null;
+let pendingBoard = null;
 
-let lastBoardRequestId = null;
-
-try {
-  worker = new Worker("./rapfi-worker.js");
-
-  log("Rapfi Worker 생성 완료");
-
-} catch (error) {
-  setStatus("Worker 생성 실패", "#ff6868");
-  log(error.message || error);
-  throw error;
-}
-
-
-/* =================================
-   WORKER MESSAGE HANDLER
-================================= */
-
-worker.onmessage = async (event) => {
-
+worker.onmessage = async event => {
   const msg = event.data || {};
 
-  switch (msg.type) {
-
-    case "loading":
-
-      setStatus("Rapfi WASM / NNUE 초기화 중", "#f5c66b");
-
-      log("엔진 초기화 시작");
-
-      break;
-
-
-    case "log":
-
-      log(msg.message);
-
-      break;
-
-
-    case "ready":
-
-      engineReady = true;
-
-      setStatus("Rapfi 준비 완료", "#65e6a0");
-
-      log("엔진 초기화 완료");
-
-      break;
-
-
-    case "error":
-
-      setStatus("엔진 오류", "#ff6868");
-
-      log("ERROR: " + msg.message);
-
-      break;
-
-
-    case "result":
-
-      if (
-        !activeRequestId ||
-        String(msg.requestId) !== String(activeRequestId)
-      ) {
-        log("이전 요청의 결과 무시");
-        break;
-      }
-
-      if (
-        typeof msg.coord !== "string" ||
-        !/^[A-O](?:[1-9]|1[0-5])$/.test(msg.coord)
-      ) {
-        log("잘못된 추천 좌표");
-        break;
-      }
-
-      showRecommendation(msg.coord);
-
-      setStatus("추천 완료", "#65e6a0");
-
-      log("추천 좌표: " + msg.coord);
-
-      try {
-
-        await set(
-          ref(db, "omok_apex/result"),
-          {
-            requestId: activeRequestId,
-            coord: msg.coord,
-            x: msg.x,
-            y: msg.y,
-            timestamp: Date.now()
-          }
-        );
-
-        log("Firebase 결과 저장 성공");
-
-      } catch (error) {
-
-        log("Firebase 결과 저장 실패: " +
-          (error.message || error));
-
-      }
-
-      break;
-  }
-};
-
-
-/* =================================
-   WORKER ERROR HANDLER
-================================= */
-
-worker.onerror = (event) => {
-
-  engineReady = false;
-
-  setStatus("Worker 실행 오류", "#ff6868");
-
-  log("Worker 오류: " +
-    (event.message || "알 수 없는 오류"));
-
-};
-
-worker.onmessageerror = () => {
-
-  log("Worker 메시지 데이터 처리 실패");
-
-};
-
-
-/* =================================
-   BOARD VALIDATION
-================================= */
-
-function validateBoard(data) {
-
-  if (!data || typeof data !== "object") {
-    throw new Error("보드 데이터가 없습니다.");
+  if (msg.type === "loading") {
+    status("NNUE 다운로드 및 초기화 중");
   }
 
-  if (
-    typeof data.board !== "string" ||
-    data.board.length !== 225
-  ) {
-    throw new Error("보드 길이가 225자가 아닙니다.");
+  if (msg.type === "log") {
+    log(msg.message);
   }
 
-  if (!/^[.bw]{225}$/.test(data.board)) {
-    throw new Error("보드에 잘못된 문자가 있습니다.");
+  if (msg.type === "ready") {
+    ready = true;
+    status("Rapfi 준비 완료");
+    log("엔진 준비 완료");
+
+    if (pendingBoard) {
+      const board = pendingBoard;
+      pendingBoard = null;
+      sendBoard(board);
+    }
   }
 
-  const side = Number(data.side);
-
-  if (side !== 1 && side !== 2) {
-    throw new Error("잘못된 플레이어 정보입니다.");
+  if (msg.type === "error") {
+    status("엔진 오류");
+    log("ERROR: " + msg.message);
   }
 
-  return true;
-}
+  if (msg.type === "result") {
+    if (String(msg.requestId) !== String(activeRequestId)) {
+      return;
+    }
 
+    if (!/^[A-O](?:[1-9]|1[0-5])$/.test(msg.coord)) {
+      log("잘못된 좌표: " + msg.coord);
+      return;
+    }
 
-/* =================================
-   FIREBASE BOARD LISTENER
-================================= */
+    $("recommendation").textContent = msg.coord;
+    status("추천 완료");
 
-function startBoardListener() {
-
-  const boardRef = ref(db, "omok_apex/board");
-
-  onValue(
-    boardRef,
-
-    (snapshot) => {
-
-      const data = snapshot.val();
-
-      if (!data) return;
-
-      try {
-
-        validateBoard(data);
-
-      } catch (error) {
-
-        log("보드 검사 실패: " + error.message);
-
-        return;
-      }
-
-      const requestId = String(
-        data.requestId || ""
-      );
-
-      if (!requestId) {
-
-        log("requestId 누락");
-
-        return;
-      }
-
-      if (requestId === lastBoardRequestId) {
-        return;
-      }
-
-      lastBoardRequestId = requestId;
-
-      log("새 보드 수신: " + requestId);
-
-      if (!engineReady) {
-
-        log("엔진 준비 전: 분석 요청 보류");
-
-        return;
-      }
-
-      activeRequestId = requestId;
-
-      recommendationEl.textContent = "분석 중";
-
-      requestInfoEl.textContent =
-        "Request: " + requestId;
-
-      setStatus("분석 중", "#f5c66b");
-
-      worker.postMessage({
-
-        type: "board",
-
-        board: data.board,
-
-        side: Number(data.side),
-
-        rule: String(data.rule || "freestyle"),
-
-        requestId: requestId
-
+    try {
+      await set(ref(db, "omok_apex/result"), {
+        requestId: msg.requestId,
+        coord: msg.coord,
+        x: msg.x,
+        y: msg.y,
+        timestamp: Date.now()
       });
 
-      log("Rapfi 분석 요청 전송 완료");
+      log("Firebase 추천 결과 저장 완료");
 
-    },
-
-    (error) => {
-
-      setStatus("Firebase 수신 오류", "#ff6868");
-
-      log("Firebase 오류: " + error.message);
-
+    } catch (e) {
+      log("결과 저장 실패: " + e.message);
     }
-  );
+  }
+};
 
+worker.onerror = event => {
+  status("Worker 실행 실패");
+  log("Worker 오류: " + event.message);
+};
+
+function sendBoard(data) {
+  activeRequestId = String(data.requestId);
+
+  $("recommendation").textContent = "분석 중";
+  status("Rapfi 분석 중");
+
+  worker.postMessage({
+    type: "board",
+    board: data.board,
+    side: Number(data.side),
+    rule: String(data.rule || "freestyle"),
+    requestId: activeRequestId
+  });
+
+  log("분석 요청: " + activeRequestId);
 }
 
+function receiveBoard(data) {
+  if (!data || typeof data.board !== "string") return;
+  if (data.board.length !== 225) return;
+  if (!/^[.bw]{225}$/.test(data.board)) return;
 
-/* =================================
-   START APPLICATION
-================================= */
+  const side = Number(data.side);
+  if (side !== 1 && side !== 2) return;
 
-async function startApplication() {
+  const requestId = String(data.requestId || "");
+  if (!requestId || requestId === lastRequestId) return;
 
+  lastRequestId = requestId;
+
+  log("새 보드 수신: " + requestId);
+
+  if (!ready) {
+    pendingBoard = { ...data, requestId };
+    log("엔진 준비 후 분석 예정");
+    return;
+  }
+
+  sendBoard({ ...data, requestId });
+}
+
+async function start() {
   try {
-
-    setStatus("Firebase 익명 인증 중", "#f5c66b");
-
-    log("Firebase 초기화 완료");
+    status("Firebase 인증 중");
 
     await signInAnonymously(auth);
 
-    log("Firebase 익명 인증 성공");
+    log("Firebase 인증 성공");
 
-    startBoardListener();
+    onValue(
+      ref(db, "omok_apex/board"),
+      snapshot => receiveBoard(snapshot.val()),
+      error => log("Firebase 수신 오류: " + error.message)
+    );
 
-    setStatus("Firebase 연결 완료 / 엔진 초기화 중", "#f5c66b");
+    worker.postMessage({ type: "init" });
 
-    worker.postMessage({
-      type: "init"
-    });
+    log("Rapfi 초기화 요청");
 
-    log("Rapfi 초기화 요청 전송");
-
-  } catch (error) {
-
-    setStatus("시작 실패", "#ff6868");
-
-    log("초기화 오류: " +
-      (error.message || error));
-
+  } catch (e) {
+    status("Firebase 연결 실패");
+    log(e.message || String(e));
   }
-
 }
 
-
-/* =================================
-   RUN
-================================= */
-
-startApplication();
-
+start();
 </script>
 </body>
 </html>
