@@ -26,7 +26,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6.0.3
         with:
           ref: main
           fetch-depth: 1
@@ -35,19 +35,24 @@ jobs:
         uses: actions/configure-pages@v5
 
       - name: Prepare website
+        shell: bash
         run: |
+          set -euo pipefail
+
           mkdir -p dist
+
           cp index.html dist/
           cp rapfi-worker.js dist/
           cp rapfi-single-simd128.js dist/
           cp rapfi-single-simd128.wasm dist/
 
-          curl -L --fail --retry 3 \
+          curl -fL --retry 3 \
             "https://github.com/brianhliou/rapfi-wasm/releases/download/v0.1.0/rapfi-single-simd128.data" \
             -o dist/rapfi-single-simd128.data
 
           SIZE=$(wc -c < dist/rapfi-single-simd128.data)
           echo "NNUE size: $SIZE"
+
           test "$SIZE" -eq 40382079
 
           touch dist/.nojekyll
