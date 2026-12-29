@@ -27,6 +27,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
@@ -45,7 +48,6 @@ jobs:
 
           SIZE=$(wc -c < dist/rapfi-single-simd128.data)
           echo "NNUE size: $SIZE"
-
           test "$SIZE" -eq 40382079
 
           touch dist/.nojekyll
