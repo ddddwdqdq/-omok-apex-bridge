@@ -1,0 +1,59 @@
+
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OMOK APEX Bridge</title>
+<style>
+body { background:#111827; color:white; font-family:Arial; padding:20px; }
+h2 { color:#60a5fa; }
+#status { color:#facc15; }
+pre { background:#1f2937; padding:12px; white-space:pre-wrap; overflow-wrap:anywhere; }
+</style>
+</head>
+<body>
+<h2>OMOK APEX</h2>
+<p id="status">Firebase 연결 중...</p>
+<p>수신된 보드:</p>
+<pre id="board">대기 중...</pre>
+
+<script type="module">
+import { initializeApp } from
+"https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
+import { getAuth, signInAnonymously } from
+"https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
+import { getDatabase, ref, onValue } from
+"https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyDH_gpqAsAZrTFYgUrjK5BuHllYeH036VA",
+  authDomain: "omok-apex-bridge.firebaseapp.com",
+  databaseURL: "https://omok-apex-bridge-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "omok-apex-bridge",
+  storageBucket: "omok-apex-bridge.firebasestorage.app",
+  messagingSenderId: "846132492690",
+  appId: "1:846132492690:web:5f83ca636082a0c72ea94b"
+};
+
+try {
+  const app = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db = getDatabase(app);
+
+  await signInAnonymously(auth);
+  document.getElementById("status").textContent =
+    "Firebase 연결 성공 · 보드 대기 중";
+
+  onValue(ref(db, "omok_apex/board"), snapshot => {
+    const data = snapshot.val();
+    document.getElementById("board").textContent =
+      data ? JSON.stringify(data, null, 2) : "아직 보드가 없습니다.";
+  });
+} catch (error) {
+  document.getElementById("status").textContent =
+    "오류: " + error.message;
+}
+</script>
+</body>
+</html>
