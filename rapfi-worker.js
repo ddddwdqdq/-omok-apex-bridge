@@ -11,7 +11,6 @@ let engine = null;
 let initPromise = null;
 let busy = false;
 let currentJob = null;
-let outputBuffer = "";
 
 function log(message) {
   postMessage({ type: "log", message: String(message) });
@@ -25,25 +24,24 @@ async function downloadData() {
   log("NNUE 데이터 다운로드 시작");
 
   const response = await fetch(DATA_URL, {
-    method: "GET",
-    redirect: "follow",
-    cache: "force-cache"
+    cache: "force-cache",
+    mode: "cors"
   });
 
   if (!response.ok) {
-    throw new Error("NNUE 다운로드 HTTP " + response.status);
+    throw new Error("NNUE HTTP 오류: " + response.status);
   }
 
   const buffer = await response.arrayBuffer();
 
-  log("NNUE 데이터 수신: " + buffer.byteLength + " bytes");
-
   if (buffer.byteLength !== DATA_SIZE) {
     throw new Error(
-      "NNUE 파일 크기 불일치: " + buffer.byteLength
+      "NNUE 크기 오류: " + buffer.byteLength +
+      " / " + DATA_SIZE
     );
   }
 
+  log("NNUE 다운로드 완료: " + buffer.byteLength);
   return buffer;
 }
 
@@ -57,7 +55,7 @@ async function initialize() {
     try {
       const dataBuffer = await downloadData();
 
-      log("WASM / NNUE 엔진 생성");
+      log("Rapfi WASM 초기화");
 
       engine = await Rapfi({
         locateFile(path, prefix) {
@@ -67,7 +65,7 @@ async function initialize() {
         },
 
         getPreloadedPackage(name, size) {
-          log("Emscripten 데이터 패키지 전달");
+          log("NNUE 패키지 전달: " + size);
           return dataBuffer;
         },
 
@@ -76,7 +74,6 @@ async function initialize() {
           if (!text) return;
 
           log("Rapfi: " + text);
-          outputBuffer = text;
 
           const match = text.match(/^(\d+)\s*,\s*(\d+)$/);
 
@@ -123,7 +120,6 @@ async function initialize() {
       log("Rapfi 초기화 완료");
 
       return engine;
-
     } catch (e) {
       engine = null;
       error("초기화 실패: " + (e.message || String(e)));
@@ -144,15 +140,12 @@ function analyze(job) {
   currentJob = job;
 
   try {
-    if (
-      typeof job.board !== "string" ||
-      job.board.length !== 225
-    ) {
+    if (typeof job.board !== "string" ||
+        job.board.length !== 225) {
       throw new Error("잘못된 보드 데이터");
     }
 
     const side = Number(job.side) === 2 ? 2 : 1;
-
     const rule = String(job.rule || "freestyle").toLowerCase();
 
     const ruleNumber =
@@ -169,7 +162,6 @@ function analyze(job) {
         const stone = job.board[y * 15 + x];
 
         if (stone === ".") continue;
-
         if (stone !== "b" && stone !== "w") {
           throw new Error("잘못된 돌 데이터");
         }
@@ -182,9 +174,7 @@ function analyze(job) {
     }
 
     engine.sendCommand("DONE");
-
-    log("보드 전달 완료. 분석 응답 대기");
-
+    log("보드 전달 완료. 분석 대기 중");
   } catch (e) {
     currentJob = null;
     busy = false;
