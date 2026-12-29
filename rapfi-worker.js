@@ -5,49 +5,49 @@ const DATA_URL = "./rapfi-single-simd128.data";
 const WASM_URL = "./rapfi-single-simd128.wasm";
 const DATA_SIZE = 40382079;
 
+const THINK_TIME = 10000;
+const MAX_DEPTH = 64;
+const THREADS = 1;
+
 let engine = null;
 let initPromise = null;
+let dataBuffer = null;
+
 let busy = false;
 let currentJob = null;
+let resultSent = false;
 
 function log(message) {
-  postMessage({
-    type: "log",
-    message: String(message)
-  });
+  postMessage({ type: "log", message: String(message) });
 }
 
 function error(message) {
-  postMessage({
-    type: "error",
-    message: String(message)
-  });
+  postMessage({ type: "error", message: String(message) });
 }
 
 async function downloadData() {
-  log("NNUE 다운로드 시작");
+  if (dataBuffer) return dataBuffer;
+
+  log("Mix9 NNUE 다운로드 시작");
 
   const response = await fetch(DATA_URL, {
-    method: "GET",
     cache: "force-cache"
   });
 
   if (!response.ok) {
-    throw new Error("NNUE HTTP 오류: " + response.status);
+    throw new Error("NNUE HTTP " + response.status);
   }
 
   const buffer = await response.arrayBuffer();
 
-  log("NNUE 수신: " + buffer.byteLength + " bytes");
-
   if (buffer.byteLength !== DATA_SIZE) {
-    throw new Error(
-      "NNUE 크기 불일치: " + buffer.byteLength +
-      " / " + DATA_SIZE
-    );
+    throw new Error("NNUE 크기 오류: " + buffer.byteLength);
   }
 
-  return buffer;
+  dataBuffer = buffer;
+  log("NNUE 수신: " + buffer.byteLength + " bytes");
+
+  return dataBuffer;
 }
 
 async function initialize() {
@@ -58,26 +58,20 @@ async function initialize() {
     postMessage({ type: "loading" });
 
     try {
-      const dataBuffer = await downloadData();
+      const data = await downloadData();
 
       log("Rapfi WASM / NNUE 초기화");
 
       engine = await Rapfi({
         locateFile(path, prefix) {
-          if (path.endsWith(".wasm")) {
-            return WASM_URL;
-          }
-
-          if (path.endsWith(".data")) {
-            return DATA_URL;
-          }
-
+          if (path.endsWith(".wasm")) return WASM_URL;
+          if (path.endsWith(".data")) return DATA_URL;
           return prefix + path;
         },
 
         getPreloadedPackage(name, size) {
-          log("NNUE 패키지 전달: " + size);
-          return dataBuffer;
+          log("NNUE 패키지 전달");
+          return data;
         },
 
         onReceiveStdout(line) {
@@ -93,16 +87,12 @@ async function initialize() {
           const x = Number(match[1]);
           const y = Number(match[2]);
 
-          if (
-            x < 0 || x >= 15 ||
-            y < 0 || y >= 15
-          ) {
+          if (x < 0 || x >= 15 || y < 0 || y >= 15) {
             return;
           }
 
           const job = currentJob;
-          const coord =
-            String.fromCharCode(65 + x) + (y + 1);
+          resultSent = true;
 
           currentJob = null;
           busy = false;
@@ -110,10 +100,12 @@ async function initialize() {
           postMessage({
             type: "result",
             requestId: job.requestId,
-            coord: coord,
-            x: x,
-            y: y
+            coord: String.fromCharCode(65 + x) + (y + 1),
+            x,
+            y
           });
+
+          log("추천 좌표 전달 완료");
         },
 
         onReceiveStderr(line) {
@@ -130,6 +122,10 @@ async function initialize() {
 
         onAbort(reason) {
           error("WASM Abort: " + reason);
+        },
+
+        onExit(status) {
+          log("Rapfi 종료 코드: " + status);
         }
       });
 
@@ -152,13 +148,8 @@ async function initialize() {
 }
 
 function analyze(job) {
-  if (!engine) {
-    throw new Error("엔진 미준비");
-  }
-
-  if (busy) {
-    throw new Error("이전 분석 진행 중");
-  }
+  if (!engine) throw new Error("엔진 미준비");
+  if (busy) throw new Error("이전 분석 진행 중");
 
   if (
     typeof job.board !== "string" ||
@@ -177,15 +168,23 @@ function analyze(job) {
 
   busy = true;
   currentJob = job;
+  resultSent = false;
 
   try {
     engine.sendCommand("START 15");
-    engine.sendCommand("INFO rule " + ruleNumber);
-    engine.sendCommand("INFO timeout_turn 3000");
 
-    // 중요:
-    // BOARD부터 DONE까지 한 번의 입력으로 전달한다.
-    const commands = ["BOARD"];
+    engine.sendCommand("INFO rule " + ruleNumber);
+
+    // 10초까지 탐색
+    engine.sendCommand("INFO timeout_turn " + THINK_TIME);
+
+    // 최대 탐색 깊이
+    engine.sendCommand("INFO max_depth " + MAX_DEPTH);
+
+    // iPhone 단일 스레드 WASM에 맞춤
+    engine.sendCommand("INFO thread_num " + THREADS);
+
+    engine.sendCommand("BOARD");
 
     for (let y = 0; y < 15; y++) {
       for (let x = 0; x < 15; x++) {
@@ -196,20 +195,36 @@ function analyze(job) {
         const color = stone === "b" ? 1 : 2;
         const field = color === side ? 1 : 2;
 
-        commands.push(`${x},${y},${field}`);
+        engine.sendCommand(`${x},${y},${field}`);
       }
     }
 
-    commands.push("DONE");
+    engine.sendCommand("DONE");
 
-    log("BOARD 전체 입력 전송");
-    engine.sendCommand(commands.join("\n"));
-
-    log("Rapfi 분석 명령 처리 완료");
+    log("분석 명령 전송 완료");
 
   } catch (e) {
+    const message = e && e.message
+      ? e.message
+      : String(e);
+
+    // 추천 결과를 이미 전달한 뒤의 exit(0)은 정상 종료
+    if (
+      resultSent &&
+      message.includes("Program terminated with exit(0)")
+    ) {
+      engine = null;
+      currentJob = null;
+      busy = false;
+
+      log("분석 완료: 정상 종료");
+      return;
+    }
+
+    engine = null;
     currentJob = null;
     busy = false;
+
     throw e;
   }
 }
@@ -221,7 +236,6 @@ self.onmessage = async (event) => {
     try {
       await initialize();
     } catch (_) {}
-
     return;
   }
 
