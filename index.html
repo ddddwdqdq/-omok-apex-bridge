@@ -3,292 +3,510 @@
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OMOK APEX - Rapfi</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#10131c">
+<title>OMOK APEX</title>
+
 <style>
-*{box-sizing:border-box}
-body{
-  margin:0;padding:20px;background:#111827;
-  color:white;font-family:-apple-system,Arial,sans-serif
+* {
+  box-sizing: border-box;
 }
-h2{color:#60a5fa}
-.panel{
-  background:#1f2937;padding:16px;
-  border-radius:12px;margin:12px 0;
-  border:1px solid #374151
+
+body {
+  margin: 0;
+  padding: 20px;
+  background: #10131c;
+  color: #eeeeee;
+  font-family: -apple-system, BlinkMacSystemFont, Arial, sans-serif;
 }
-.label{color:#9ca3af;font-size:13px;margin-bottom:8px}
-#status{color:#facc15}
-#engine{overflow-wrap:anywhere}
-#move{font-size:38px;color:#86efac;font-weight:bold}
-pre{
-  white-space:pre-wrap;overflow-wrap:anywhere;
-  font-size:12px;max-height:300px;overflow:auto
+
+.container {
+  max-width: 600px;
+  margin: auto;
 }
-button{
-  background:#2563eb;color:white;border:0;
-  padding:12px 16px;border-radius:8px
+
+h1 {
+  font-size: 25px;
+  margin-bottom: 5px;
+}
+
+.subtitle {
+  color: #8994a8;
+  font-size: 13px;
+  margin-bottom: 22px;
+}
+
+.panel {
+  background: #1b2130;
+  border: 1px solid #30394c;
+  border-radius: 13px;
+  padding: 16px;
+  margin-bottom: 14px;
+}
+
+.panel-title {
+  font-size: 13px;
+  color: #aab5c8;
+  margin-bottom: 12px;
+}
+
+#status {
+  font-size: 16px;
+  font-weight: bold;
+  color: #65e6a0;
+}
+
+#recommendation {
+  font-size: 34px;
+  font-weight: bold;
+  color: #65e6a0;
+  margin: 5px 0;
+}
+
+#logs {
+  height: 230px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #b9c5d8;
+}
+
+.small {
+  color: #8793a8;
+  font-size: 12px;
 }
 </style>
 </head>
+
 <body>
+<div class="container">
 
-<h2>OMOK APEX · RAPFI</h2>
+  <h1>OMOK APEX</h1>
+  <div class="subtitle">Rapfi Gomoku Analysis Bridge</div>
 
-<div class="panel">
-  <div class="label">FIREBASE</div>
-  <div id="status">Firebase 연결 중...</div>
-  <br>
-  <div class="label">RAPFI ENGINE</div>
-  <div id="engine">Worker 시작 중...</div>
-</div>
+  <div class="panel">
+    <div class="panel-title">ENGINE STATUS</div>
+    <div id="status">시작 중</div>
+  </div>
 
-<div class="panel">
-  <div class="label">추천 좌표</div>
-  <div id="move">-</div>
-  <p id="detail">보드 대기 중</p>
-</div>
+  <div class="panel">
+    <div class="panel-title">BEST MOVE</div>
+    <div id="recommendation">대기 중</div>
+    <div id="requestInfo" class="small"></div>
+  </div>
 
-<div class="panel">
-  <div class="label">NNUE 데이터 서버 검사</div>
-  <div id="nnue">검사 중...</div>
-</div>
+  <div class="panel">
+    <div class="panel-title">ENGINE LOG</div>
+    <div id="logs"></div>
+  </div>
 
-<div class="panel">
-  <div class="label">수신 보드</div>
-  <pre id="board">대기 중...</pre>
-</div>
-
-<div class="panel">
-  <div class="label">진단 로그</div>
-  <pre id="log">페이지 시작</pre>
-  <button id="clearLog">로그 지우기</button>
 </div>
 
 <script type="module">
-import {
-  initializeApp
-} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
 
-import {
-  getAuth,
-  signInAnonymously
-} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
+import { initializeApp }
+  from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
 
 import {
   getDatabase,
   ref,
   onValue,
   set
-} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js";
+} from
+  "https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js";
+
+import {
+  getAuth,
+  signInAnonymously
+} from
+  "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
+
+
+/* =================================
+   FIREBASE CONFIG
+================================= */
 
 const firebaseConfig = {
   apiKey: "AIzaSyDH_gpqAsAZrTFYgUrjK5BuHllYeH036VA",
   authDomain: "omok-apex-bridge.firebaseapp.com",
-  databaseURL: "https://omok-apex-bridge-default-rtdb.asia-southeast1.firebasedatabase.app",
+  databaseURL:
+    "https://omok-apex-bridge-default-rtdb.asia-southeast1.firebasedatabase.app",
   projectId: "omok-apex-bridge",
   storageBucket: "omok-apex-bridge.firebasestorage.app",
   messagingSenderId: "846132492690",
-  appId: "1:846132492690:web:5f83ca636082a0c72ea94b"
+  appId: "1:846132492690:web:5f83ca636082a0c72ea94b",
+  measurementId: "G-9YPFVE1VXP"
 };
 
-const $ = id => document.getElementById(id);
+
+/* =================================
+   DOM
+================================= */
+
+const statusEl =
+  document.getElementById("status");
+
+const logsEl =
+  document.getElementById("logs");
+
+const recommendationEl =
+  document.getElementById("recommendation");
+
+const requestInfoEl =
+  document.getElementById("requestInfo");
+
+
+/* =================================
+   UI FUNCTIONS
+================================= */
 
 function log(message) {
-  $("log").textContent =
-    ($("log").textContent + "\n" +
-    new Date().toLocaleTimeString() + " | " +
-    String(message)).slice(-10000);
+  const time = new Date().toLocaleTimeString();
+
+  logsEl.textContent +=
+    "[" + time + "] " + String(message) + "\n";
+
+  logsEl.scrollTop = logsEl.scrollHeight;
 }
 
-$("clearLog").onclick = () => {
-  $("log").textContent = "";
-};
+function setStatus(message, color) {
+  statusEl.textContent = message;
 
-/* NNUE server reachability diagnostic.
-   A failed HEAD/CORS check does not prove the file is unavailable. */
-async function checkNNUE() {
-  const url =
-    "https://github.com/brianhliou/rapfi-wasm/releases/download/v0.1.0/rapfi-single-simd128.data";
-
-  $("nnue").textContent = "서버 응답 확인 중...";
-  try {
-    const response = await fetch(url, {
-      method: "HEAD",
-      mode: "cors",
-      cache: "no-store"
-    });
-
-    $("nnue").textContent =
-      "HTTP " + response.status +
-      " · 파일 서버 응답 확인";
-
-    log("NNUE HEAD 응답: " + response.status);
-  } catch (error) {
-    $("nnue").textContent =
-      "브라우저 검사 제한 또는 접근 오류: " +
-      error.message;
-
-    log("NNUE HEAD 검사: " + error.message);
+  if (color) {
+    statusEl.style.color = color;
   }
 }
-checkNNUE();
 
-/* Worker */
-let worker = null;
-let db = null;
-let lastId = null;
+function showRecommendation(coord) {
+  recommendationEl.textContent = coord;
+}
+
+
+/* =================================
+   FIREBASE INITIALIZATION
+================================= */
+
+const app = initializeApp(firebaseConfig);
+
+const db = getDatabase(app);
+
+const auth = getAuth(app);
+
+
+/* =================================
+   RAPFI WORKER
+================================= */
+
+let worker;
+
+let engineReady = false;
+
+let activeRequestId = null;
+
+let lastBoardRequestId = null;
 
 try {
   worker = new Worker("./rapfi-worker.js");
 
-  log("Worker 생성 성공");
-
-  worker.onmessage = async event => {
-    const d = event.data || {};
-
-    log("Worker: " + JSON.stringify(d));
-
-    if (d.type === "loading") {
-      $("engine").textContent =
-        d.message || "Rapfi 로딩 중...";
-    }
-
-    if (d.type === "ready") {
-      $("engine").textContent = "Rapfi 준비 완료";
-    }
-
-    if (d.type === "thinking") {
-      $("engine").textContent = "Rapfi 분석 중...";
-    }
-
-    if (d.type === "log") {
-      log(d.message || d.text || "");
-    }
-
-    if (d.type === "error") {
-      $("engine").textContent =
-        "엔진 오류: " + (d.message || "원인 불명");
-    }
-
-    if (d.type === "result") {
-      $("move").textContent = d.coord;
-      $("detail").textContent =
-        "분석 완료 · 자동 착수하지 않음";
-      $("engine").textContent = "추천 완료";
-
-      if (db) {
-        try {
-          await set(ref(db, "omok_apex/result"), {
-            requestId: d.requestId,
-            coord: d.coord,
-            x: d.x,
-            y: d.y,
-            side: d.side,
-            updatedAt: Date.now()
-          });
-
-          log("추천 좌표 Firebase 전송 완료");
-        } catch (error) {
-          log("결과 전송 실패: " + error.message);
-        }
-      }
-    }
-  };
-
-  worker.onerror = event => {
-    $("engine").textContent =
-      "Worker 실행 오류: " +
-      (event.message || "스크립트 오류");
-
-    log("Worker 오류: " + event.message);
-  };
-
-  worker.onmessageerror = () => {
-    log("Worker 메시지 변환 오류");
-  };
-
-  worker.postMessage({ type: "init" });
-  log("Worker 초기화 요청 전송");
+  log("Rapfi Worker 생성 완료");
 
 } catch (error) {
-  $("engine").textContent =
-    "Worker 생성 실패: " + error.message;
-
-  log("Worker 생성 실패: " + error.message);
+  setStatus("Worker 생성 실패", "#ff6868");
+  log(error.message || error);
+  throw error;
 }
 
-/* Firebase */
-async function connectFirebase() {
-  try {
-    $("status").textContent = "Firebase 인증 중...";
 
-    const app = initializeApp(firebaseConfig);
-    const auth = getAuth(app);
-    db = getDatabase(app);
+/* =================================
+   WORKER MESSAGE HANDLER
+================================= */
+
+worker.onmessage = async (event) => {
+
+  const msg = event.data || {};
+
+  switch (msg.type) {
+
+    case "loading":
+
+      setStatus("Rapfi WASM / NNUE 초기화 중", "#f5c66b");
+
+      log("엔진 초기화 시작");
+
+      break;
+
+
+    case "log":
+
+      log(msg.message);
+
+      break;
+
+
+    case "ready":
+
+      engineReady = true;
+
+      setStatus("Rapfi 준비 완료", "#65e6a0");
+
+      log("엔진 초기화 완료");
+
+      break;
+
+
+    case "error":
+
+      setStatus("엔진 오류", "#ff6868");
+
+      log("ERROR: " + msg.message);
+
+      break;
+
+
+    case "result":
+
+      if (
+        !activeRequestId ||
+        String(msg.requestId) !== String(activeRequestId)
+      ) {
+        log("이전 요청의 결과 무시");
+        break;
+      }
+
+      if (
+        typeof msg.coord !== "string" ||
+        !/^[A-O](?:[1-9]|1[0-5])$/.test(msg.coord)
+      ) {
+        log("잘못된 추천 좌표");
+        break;
+      }
+
+      showRecommendation(msg.coord);
+
+      setStatus("추천 완료", "#65e6a0");
+
+      log("추천 좌표: " + msg.coord);
+
+      try {
+
+        await set(
+          ref(db, "omok_apex/result"),
+          {
+            requestId: activeRequestId,
+            coord: msg.coord,
+            x: msg.x,
+            y: msg.y,
+            timestamp: Date.now()
+          }
+        );
+
+        log("Firebase 결과 저장 성공");
+
+      } catch (error) {
+
+        log("Firebase 결과 저장 실패: " +
+          (error.message || error));
+
+      }
+
+      break;
+  }
+};
+
+
+/* =================================
+   WORKER ERROR HANDLER
+================================= */
+
+worker.onerror = (event) => {
+
+  engineReady = false;
+
+  setStatus("Worker 실행 오류", "#ff6868");
+
+  log("Worker 오류: " +
+    (event.message || "알 수 없는 오류"));
+
+};
+
+worker.onmessageerror = () => {
+
+  log("Worker 메시지 데이터 처리 실패");
+
+};
+
+
+/* =================================
+   BOARD VALIDATION
+================================= */
+
+function validateBoard(data) {
+
+  if (!data || typeof data !== "object") {
+    throw new Error("보드 데이터가 없습니다.");
+  }
+
+  if (
+    typeof data.board !== "string" ||
+    data.board.length !== 225
+  ) {
+    throw new Error("보드 길이가 225자가 아닙니다.");
+  }
+
+  if (!/^[.bw]{225}$/.test(data.board)) {
+    throw new Error("보드에 잘못된 문자가 있습니다.");
+  }
+
+  const side = Number(data.side);
+
+  if (side !== 1 && side !== 2) {
+    throw new Error("잘못된 플레이어 정보입니다.");
+  }
+
+  return true;
+}
+
+
+/* =================================
+   FIREBASE BOARD LISTENER
+================================= */
+
+function startBoardListener() {
+
+  const boardRef = ref(db, "omok_apex/board");
+
+  onValue(
+    boardRef,
+
+    (snapshot) => {
+
+      const data = snapshot.val();
+
+      if (!data) return;
+
+      try {
+
+        validateBoard(data);
+
+      } catch (error) {
+
+        log("보드 검사 실패: " + error.message);
+
+        return;
+      }
+
+      const requestId = String(
+        data.requestId || ""
+      );
+
+      if (!requestId) {
+
+        log("requestId 누락");
+
+        return;
+      }
+
+      if (requestId === lastBoardRequestId) {
+        return;
+      }
+
+      lastBoardRequestId = requestId;
+
+      log("새 보드 수신: " + requestId);
+
+      if (!engineReady) {
+
+        log("엔진 준비 전: 분석 요청 보류");
+
+        return;
+      }
+
+      activeRequestId = requestId;
+
+      recommendationEl.textContent = "분석 중";
+
+      requestInfoEl.textContent =
+        "Request: " + requestId;
+
+      setStatus("분석 중", "#f5c66b");
+
+      worker.postMessage({
+
+        type: "board",
+
+        board: data.board,
+
+        side: Number(data.side),
+
+        rule: String(data.rule || "freestyle"),
+
+        requestId: requestId
+
+      });
+
+      log("Rapfi 분석 요청 전송 완료");
+
+    },
+
+    (error) => {
+
+      setStatus("Firebase 수신 오류", "#ff6868");
+
+      log("Firebase 오류: " + error.message);
+
+    }
+  );
+
+}
+
+
+/* =================================
+   START APPLICATION
+================================= */
+
+async function startApplication() {
+
+  try {
+
+    setStatus("Firebase 익명 인증 중", "#f5c66b");
+
+    log("Firebase 초기화 완료");
 
     await signInAnonymously(auth);
 
-    $("status").textContent = "Firebase 연결 성공";
     log("Firebase 익명 인증 성공");
 
-    listenBoard();
+    startBoardListener();
+
+    setStatus("Firebase 연결 완료 / 엔진 초기화 중", "#f5c66b");
+
+    worker.postMessage({
+      type: "init"
+    });
+
+    log("Rapfi 초기화 요청 전송");
 
   } catch (error) {
-    $("status").textContent =
-      "Firebase 오류: " + error.message;
 
-    log("Firebase 연결 오류: " + error.message);
+    setStatus("시작 실패", "#ff6868");
+
+    log("초기화 오류: " +
+      (error.message || error));
+
   }
+
 }
 
-/* Board listener */
-function listenBoard() {
-  onValue(ref(db, "omok_apex/board"), snapshot => {
-    const d = snapshot.val();
 
-    if (!d) {
-      $("detail").textContent = "보드 대기 중";
-      return;
-    }
+/* =================================
+   RUN
+================================= */
 
-    if (
-      typeof d.board !== "string" ||
-      d.board.length !== 225 ||
-      !/^[.bw]{225}$/.test(d.board)
-    ) {
-      log("보드 데이터 형식 오류");
-      return;
-    }
+startApplication();
 
-    if (d.requestId === lastId) return;
-    lastId = d.requestId;
-
-    $("board").textContent =
-      d.board.match(/.{1,15}/g).join("\n");
-
-    $("move").textContent = "...";
-    $("detail").textContent = "보드 수신 · 분석 요청";
-
-    log("보드 수신 완료");
-
-    if (worker) {
-      worker.postMessage({
-        type: "board",
-        board: d.board,
-        side: d.side,
-        rule: d.rule,
-        requestId: d.requestId
-      });
-
-      log("Rapfi 분석 요청 전송");
-    }
-  }, error => {
-    log("보드 구독 오류: " + error.message);
-  });
-}
-
-connectFirebase();
 </script>
 </body>
 </html>
