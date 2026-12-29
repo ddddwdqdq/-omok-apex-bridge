@@ -1,126 +1,170 @@
 
-const ENGINE_JS = "./rapfi-single-simd128.js";
-const ENGINE_DATA = "https://github.com/brianhliou/rapfi-wasm/releases/download/v0.1.0/rapfi-single-simd128.data";
+importScripts("./rapfi-single-simd128.js");
+
+const DATA_URL =
+  "https://github.com/brianhliou/rapfi-wasm/releases/download/v0.1.0/rapfi-single-simd128.data";
 
 let engine = null;
-let initPromise = null;
-let pending = null;
+let initializing = null;
+let busy = false;
+let currentJob = null;
+let lastStdout = "";
 
-function emit(type, extra = {}) {
-  self.postMessage({ type, ...extra });
+function log(message) {
+  postMessage({ type: "log", message: String(message) });
 }
 
-function ruleCode(rule) {
-  const s = String(rule ?? "freestyle").toLowerCase();
-  if (["renju", "korean", "4", "2"].includes(s)) return 4;
-  if (["standard", "1"].includes(s)) return 1;
-  return 0;
+function fail(message) {
+  postMessage({ type: "error", message: String(message) });
 }
 
-function initialize() {
-  if (engine) return Promise.resolve(engine);
-  if (initPromise) return initPromise;
+async function initialize() {
+  if (engine) return engine;
+  if (initializing) return initializing;
 
-  emit("loading", { message: "Rapfi WASM/NNUE 초기화 시작" });
+  initializing = (async () => {
+    postMessage({ type: "loading" });
+    log("Rapfi WASM 초기화 시작");
 
-  initPromise = (async () => {
-    importScripts(ENGINE_JS);
+    try {
+      engine = await Rapfi({
+        locateFile(path, prefix) {
+          if (path.endsWith(".data")) return DATA_URL;
+          if (path.endsWith(".wasm")) {
+            return "./rapfi-single-simd128.wasm";
+          }
+          return prefix + path;
+        },
 
-    if (typeof Rapfi !== "function") {
-      throw new Error("Rapfi() 로더를 찾지 못했습니다.");
+        onReceiveStdout(line) {
+          const s = String(line).trim();
+          if (!s) return;
+
+          lastStdout = s;
+          log("Rapfi: " + s);
+
+          const match = s.match(/^(\d+)\s*,\s*(\d+)$/);
+          if (match && currentJob) {
+            const x = Number(match[1]);
+            const y = Number(match[2]);
+
+            if (
+              Number.isInteger(x) &&
+              Number.isInteger(y) &&
+              x >= 0 && x < 15 &&
+              y >= 0 && y < 15
+            ) {
+              const coord =
+                String.fromCharCode(65 + x) + (y + 1);
+
+              postMessage({
+                type: "result",
+                requestId: currentJob.requestId,
+                coord,
+                x,
+                y
+              });
+            }
+          }
+        },
+
+        onReceiveStderr(line) {
+          log("Rapfi stderr: " + line);
+        },
+
+        print(line) {
+          log(line);
+        },
+
+        printErr(line) {
+          log("ERROR: " + line);
+        },
+
+        onAbort(reason) {
+          fail("Rapfi abort: " + reason);
+        }
+      });
+
+      log("Rapfi 엔진 초기화 완료");
+      postMessage({ type: "ready" });
+      return engine;
+    } catch (e) {
+      engine = null;
+      fail("엔진 초기화 실패: " + (e?.message || String(e)));
+      throw e;
+    } finally {
+      initializing = null;
     }
+  })();
 
-    const instance = await Rapfi({
-      locateFile: file => {
-        if (file.endsWith(".data")) return ENGINE_DATA;
-        return new URL(file, self.location.href).href;
-      },
-      onReceiveStdout: line => {
-        const m = String(line).trim().match(/^(\d+)\s*,\s*(\d+)$/);
-        if (!m || !pending) return;
-
-        const x = Number(m[1]);
-        const y = Number(m[2]);
-        if (x < 0 || x > 14 || y < 0 || y > 14) return;
-
-        const job = pending;
-        pending = null;
-
-        const coord =
-          String.fromCharCode(65 + x) + String(15 - y);
-
-        emit("result", {
-          requestId: job.requestId,
-          coord,
-          x,
-          y,
-          side: job.side
-        });
-      },
-      onReceiveStderr: line => {
-        emit("log", { message: String(line) });
-      }
-    });
-
-    engine = instance;
-    engine.sendCommand("START 15");
-    engine.sendCommand("INFO timeout_turn 8000");
-
-    emit("ready", { message: "Rapfi 엔진 초기화 완료" });
-    return engine;
-  })().catch(error => {
-    initPromise = null;
-    emit("error", {
-      message: error?.message || String(error)
-    });
-    throw error;
-  });
-
-  return initPromise;
+  return initializing;
 }
 
-function boardCommands(board, side, rule) {
-  if (
-    typeof board !== "string" ||
-    board.length !== 225 ||
-    !/^[.bw]{225}$/.test(board)
-  ) {
-    throw new Error("잘못된 보드 데이터입니다.");
+function parseBoard(text) {
+  if (typeof text !== "string" || text.length !== 225) {
+    throw new Error("보드 데이터는 225자여야 합니다.");
   }
 
-  const own = Number(side) === 2 ? "w" : "b";
   const stones = [];
 
-  for (let row = 0; row < 15; row++) {
-    for (let col = 0; col < 15; col++) {
-      const cell = board[row * 15 + col];
+  for (let y = 0; y < 15; y++) {
+    for (let x = 0; x < 15; x++) {
+      const stone = text[y * 15 + x];
 
-      if (cell === "b" || cell === "w") {
-        stones.push({
-          x: col,
-          y: 14 - row,
-          field: cell === own ? 1 : 2
-        });
+      if (stone === "b") stones.push({ x, y, stone: 1 });
+      else if (stone === "w") stones.push({ x, y, stone: 2 });
+      else if (stone !== ".") {
+        throw new Error("잘못된 보드 문자: " + stone);
       }
     }
   }
 
-  stones.sort(
-    (a, b) =>
-      a.field - b.field ||
-      a.y - b.y ||
-      a.x - b.x
-  );
-
-  return [
-    "START 15",
-    `INFO rule ${ruleCode(rule)}`,
-    ...stones.map(s => `BOARD ${s.x},${s.y},${s.field}`),
-    "DONE"
-  ];
+  return stones;
 }
 
-self.onmessage = async event => {
+function analyze(job) {
+  if (!engine) throw new Error("엔진이 준비되지 않았습니다.");
+  if (busy) throw new Error("이전 분석이 아직 진행 중입니다.");
+
+  busy = true;
+  currentJob = job;
+  lastStdout = "";
+
+  try {
+    const stones = parseBoard(job.board);
+    const side = Number(job.side) === 2 ? 2 : 1;
+
+    // 현재 차례의 돌을 field 1, 상대 돌을 field 2로 변환
+    engine.sendCommand("START 15");
+
+    const rule = String(job.rule || "freestyle").toLowerCase();
+    const ruleNumber =
+      rule === "korean" || rule === "renju" ? 4 :
+      rule === "standard" ? 1 : 0;
+
+    engine.sendCommand("INFO rule " + ruleNumber);
+    engine.sendCommand("INFO timeout_turn 3000");
+
+    engine.sendCommand("BOARD");
+
+    for (const s of stones) {
+      const field = s.stone === side ? 1 : 2;
+      engine.sendCommand(`${s.x},${s.y},${field}`);
+    }
+
+    engine.sendCommand("DONE");
+
+    if (!lastStdout.match(/^\d+\s*,\s*\d+$/)) {
+      log("분석 응답 대기 또는 응답 형식 확인 필요");
+    }
+  } catch (e) {
+    fail("분석 오류: " + (e?.message || String(e)));
+    currentJob = null;
+    busy = false;
+  }
+}
+
+self.onmessage = async (event) => {
   const msg = event.data || {};
 
   if (msg.type === "init") {
@@ -130,41 +174,10 @@ self.onmessage = async event => {
     return;
   }
 
-  if (msg.type !== "board") return;
-
-  try {
-    const rapfi = await initialize();
-
-    pending = {
-      requestId: msg.requestId,
-      side: msg.side
-    };
-
-    emit("thinking", { requestId: msg.requestId });
-
-    for (const command of boardCommands(
-      msg.board, msg.side, msg.rule
-    )) {
-      rapfi.sendCommand(command);
-    }
-
-    setTimeout(() => {
-      if (pending && pending.requestId === msg.requestId) {
-        pending = null;
-        emit("error", {
-          requestId: msg.requestId,
-          message: "분석 좌표 응답 시간 초과"
-        });
-      }
-    }, 15000);
-
-  } catch (error) {
-    pending = null;
-    emit("error", {
-      requestId: msg.requestId,
-      message: error?.message || String(error)
-    });
+  if (msg.type === "board") {
+    try {
+      await initialize();
+      analyze(msg);
+    } catch (_) {}
   }
 };
-
-initialize().catch(() => {});
