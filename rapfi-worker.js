@@ -1,112 +1,153 @@
-importScripts("./rapfi-single-simd128.js");
-
-const DATA_URL =
-  "https://github.com/brianhliou/rapfi-wasm/releases/download/v0.1.0/rapfi-single-simd128.data";
+/* OMOK APEX - Rapfi Web Worker
+ * Loads the official Rapfi WASM build and evaluates board snapshots.
+ * Board format: 225 chars, row-major, '.' empty, 'b' black, 'w' white.
+ */
+const ENGINE_JS = "./rapfi-single-simd128.js";
+const ENGINE_DATA = "https://github.com/brianhliou/rapfi-wasm/releases/download/v0.1.0/rapfi-single-simd128.data";
 
 let engine = null;
-let initializing = null;
+let loadingPromise = null;
 let pending = null;
-let currentRule = -1;
+let stdoutBuffer = [];
 
-function sendResultLine(line) {
-  const text = String(line || "").trim();
-  if (!pending) return;
-  const match = text.match(/^(\d+)\s*,\s*(\d+)$/);
-  if (!match) return;
-
-  const x = Number(match[1]);
-  const y = Number(match[2]);
-  if (!Number.isInteger(x) || !Number.isInteger(y) ||
-      x < 0 || x >= 15 || y < 0 || y >= 15) return;
-
-  const job = pending;
-  pending = null;
-  // Gomocup coordinates use y=0 at the bottom; board UI uses row 0 at the top.
-  const coord = String.fromCharCode(65 + x) + String(y + 1);
-  postMessage({
-    type: "result",
-    requestId: job.requestId,
-    coord,
-    x,
-    y,
-    side: job.side
-  });
+function send(type, extra = {}) {
+  self.postMessage({ type, ...extra });
 }
 
-async function getEngine() {
-  if (engine) return engine;
-  if (initializing) return initializing;
-
-  initializing = (async () => {
-    const instance = await Rapfi({
-      locateFile: (file) => {
-        if (file.endsWith(".data")) return DATA_URL;
-        return new URL(file, self.location.href).href;
-      },
-      onReceiveStdout: sendResultLine,
-      onReceiveStderr: (line) => postMessage({ type: "log", text: String(line) })
-    });
-    engine = instance;
-    engine.sendCommand("START 15");
-    engine.sendCommand("INFO timeout_turn 8000");
-    postMessage({ type: "ready" });
-    return engine;
-  })();
-
-  try {
-    return await initializing;
-  } catch (error) {
-    initializing = null;
-    throw error;
-  }
-}
-
-function ruleNumber(rule) {
-  const value = String(rule ?? "").toLowerCase();
-  if (value.includes("renju") || value === "4") return 4;
-  if (value.includes("standard") || value.includes("exact") || value === "1") return 1;
+function mapRule(rule) {
+  const r = String(rule ?? "freestyle").toLowerCase();
+  if (r === "renju" || r === "korean" || r === "4" || r === "2") return 4;
+  if (r === "standard" || r === "1") return 1;
   return 0;
 }
 
-onmessage = async (event) => {
-  const job = event.data;
-  if (!job || job.type !== "board") return;
+function parseCoord(line) {
+  const m = String(line).trim().match(/^(\d+)\s*,\s*(\d+)$/);
+  if (!m) return null;
+  const x = Number(m[1]);
+  const y = Number(m[2]);
+  if (x < 0 || x > 14 || y < 0 || y > 14) return null;
+  // Rapfi/Gomocup coordinates use bottom-left origin; app uses top-left.
+  return String.fromCharCode(65 + x) + String(15 - y);
+}
+
+function initialize() {
+  if (engine) return Promise.resolve(engine);
+  if (loadingPromise) return loadingPromise;
+
+  loadingPromise = new Promise((resolve, reject) => {
+    try {
+      importScripts(ENGINE_JS);
+      if (typeof Rapfi !== "function") {
+        throw new Error("Rapfi loader did not expose Rapfi()");
+      }
+      Rapfi({
+        locateFile: (file) => {
+          if (file.endsWith(".data")) return ENGINE_DATA;
+          return "./" + file;
+        },
+        onReceiveStdout: (line) => {
+          const value = String(line).trim();
+          if (!value) return;
+          stdoutBuffer.push(value);
+          const coord = parseCoord(value);
+          if (coord && pending) {
+            const p = pending;
+            pending = null;
+            send("result", {
+              requestId: p.requestId,
+              coord,
+              x: coord.charCodeAt(0) - 65,
+              y: Number(coord.slice(1)) - 1
+            });
+          }
+        },
+        onReceiveStderr: (line) => send("log", { message: String(line) })
+      }).then((instance) => {
+        engine = instance;
+        engine.sendCommand("START 15");
+        engine.sendCommand("INFO timeout_turn 8000");
+        send("ready");
+        resolve(engine);
+      }).catch(reject);
+    } catch (e) {
+      reject(e);
+    }
+  }).catch((e) => {
+    loadingPromise = null;
+    throw e;
+  });
+
+  return loadingPromise;
+}
+
+function makeBoardCommands(board, side, rule) {
+  if (typeof board !== "string" || board.length !== 225) {
+    throw new Error("Board must be a 225-character string");
+  }
+  const me = Number(side) === 2 ? "w" : "b";
+  const opponent = me === "b" ? "w" : "b";
+  const moves = [];
+  for (let row = 0; row < 15; row++) {
+    for (let col = 0; col < 15; col++) {
+      const cell = board[row * 15 + col].toLowerCase();
+      if (cell === "b" || cell === "w") {
+        moves.push({ x: col, y: 14 - row, field: cell === me ? 1 : 2 });
+      }
+    }
+  }
+
+  // Alternate fields to give the engine a deterministic board input order.
+  // This is NOT a reconstruction of actual move chronology for Renju.
+  moves.sort((a, b) => a.field - b.field || a.y - b.y || a.x - b.x);
+
+  const commands = ["START 15", `INFO rule ${mapRule(rule)}`];
+  for (const m of moves) commands.push(`BOARD ${m.x},${m.y},${m.field}`);
+  commands.push("DONE");
+  return commands;
+}
+
+async function analyze(msg) {
+  await initialize();
+  const requestId = msg.requestId ?? "";
+  pending = { requestId };
+  stdoutBuffer = [];
+  send("thinking", { requestId });
+
+  for (const command of makeBoardCommands(msg.board, msg.side, msg.rule)) {
+    engine.sendCommand(command);
+  }
+
+  // Some builds may report the move after the command loop returns.
+  setTimeout(() => {
+    if (pending && pending.requestId === requestId) {
+      pending = null;
+      send("error", {
+        requestId,
+        message: "Rapfi did not return a coordinate. Check engine/data loading and board input."
+      });
+    }
+  }, 12000);
+}
+
+self.onmessage = async (event) => {
+  const msg = event.data || {};
   try {
-    if (typeof job.board !== "string" || job.board.length !== 225 ||
-        !/^[.bw]{225}$/.test(job.board)) {
-      throw new Error("보드 데이터가 225칸 형식이 아닙니다");
+    if (msg.type === "board") {
+      await analyze(msg);
+    } else if (msg.type === "init") {
+      send("loading");
+      await initialize();
     }
-
-    const rapfi = await getEngine();
-    const rule = ruleNumber(job.rule);
-    if (rule !== currentRule) {
-      rapfi.sendCommand("INFO rule " + rule);
-      currentRule = rule;
-    }
-
-    pending = {
-      requestId: job.requestId,
-      side: job.side
-    };
-
-    rapfi.sendCommand("BOARD");
-    for (let i = 0; i < 225; i++) {
-      const stone = job.board[i];
-      if (stone === ".") continue;
-      const row = Math.floor(i / 15);
-      const col = i % 15;
-      const y = 14 - row;
-      const player = stone === "b" ? 1 : 2;
-      rapfi.sendCommand(`${col},${y},${player}`);
-    }
-    rapfi.sendCommand("DONE");
-    postMessage({ type: "thinking", requestId: job.requestId });
-  } catch (error) {
-    pending = null;
-    postMessage({
-      type: "error",
-      requestId: job.requestId,
-      message: String(error && error.message || error)
+  } catch (e) {
+    send("error", {
+      requestId: msg.requestId ?? "",
+      message: e && e.message ? e.message : String(e)
     });
   }
 };
+
+send("loading");
+initialize().catch((e) => {
+  send("error", { message: e && e.message ? e.message : String(e) });
+});
