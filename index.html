@@ -6,92 +6,193 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>OMOK APEX</title>
 <style>
-body{background:#111827;color:white;font-family:Arial;padding:20px}
-h2{color:#60a5fa}
-.panel{background:#1f2937;padding:14px;border-radius:12px;margin:12px 0}
-#status{color:#facc15}
-#move{font-size:32px;color:#86efac;font-weight:bold}
-pre{white-space:pre-wrap;overflow-wrap:anywhere}
+body {
+  background:#111827;
+  color:white;
+  font-family:Arial,sans-serif;
+  padding:20px;
+}
+h2 { color:#60a5fa; }
+.panel {
+  background:#1f2937;
+  padding:14px;
+  border-radius:12px;
+  margin:12px 0;
+}
+#status { color:#facc15; }
+#engine { overflow-wrap:anywhere; }
+#move {
+  font-size:32px;
+  color:#86efac;
+  font-weight:bold;
+}
+pre {
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
 </style>
 </head>
 <body>
+
 <h2>OMOK APEX · RAPFI</h2>
+
 <div class="panel">
-<p id="status">Firebase 연결 중...</p>
-<p id="engine">Rapfi 준비 중...</p>
+  <p id="status">Firebase 연결 중...</p>
+  <p id="engine">Worker 시작 중...</p>
 </div>
+
 <div class="panel">
-추천 좌표
-<div id="move">-</div>
-<p id="detail">보드 대기 중</p>
+  추천 좌표
+  <div id="move">-</div>
+  <p id="detail">보드 대기 중</p>
 </div>
+
 <div class="panel">
-수신 보드
-<pre id="board">대기 중...</pre>
+  수신 보드
+  <pre id="board">대기 중...</pre>
+</div>
+
+<div class="panel">
+  엔진 로그
+  <pre id="log">로그 대기 중...</pre>
 </div>
 
 <script type="module">
-import{initializeApp}from"https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
-import{getAuth,signInAnonymously}from"https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
-import{getDatabase,ref,onValue,set}from"https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js";
+import {
+  initializeApp
+} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
 
-const config={
-apiKey:"AIzaSyDH_gpqAsAZrTFYgUrjK5BuHllYeH036VA",
-authDomain:"omok-apex-bridge.firebaseapp.com",
-databaseURL:"https://omok-apex-bridge-default-rtdb.asia-southeast1.firebasedatabase.app",
-projectId:"omok-apex-bridge",
-storageBucket:"omok-apex-bridge.firebasestorage.app",
-messagingSenderId:"846132492690",
-appId:"1:846132492690:web:5f83ca636082a0c72ea94b"
+import {
+  getAuth,
+  signInAnonymously
+} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
+
+import {
+  getDatabase,
+  ref,
+  onValue,
+  set
+} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js";
+
+const config = {
+  apiKey: "AIzaSyDH_gpqAsAZrTFYgUrjK5BuHllYeH036VA",
+  authDomain: "omok-apex-bridge.firebaseapp.com",
+  databaseURL: "https://omok-apex-bridge-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "omok-apex-bridge",
+  storageBucket: "omok-apex-bridge.firebasestorage.app",
+  messagingSenderId: "846132492690",
+  appId: "1:846132492690:web:5f83ca636082a0c72ea94b"
 };
 
-const $=id=>document.getElementById(id);
-let db,lastId=null;
-const worker=new Worker("./rapfi-worker.js");
+const $ = id => document.getElementById(id);
 
-worker.onmessage=async e=>{
-const d=e.data;
-if(d.type==="ready")$("engine").textContent="Rapfi 준비 완료";
-if(d.type==="thinking")$("engine").textContent="분석 중...";
-if(d.type==="error")$("engine").textContent="엔진 오류: "+d.message;
-if(d.type==="result"){
-$("move").textContent=d.coord;
-$("detail").textContent="분석 완료 · 자동 착수 안 함";
-$("engine").textContent="추천 완료";
-await set(ref(db,"omok_apex/result"),{
-requestId:d.requestId,
-coord:d.coord,
-x:d.x,y:d.y,side:d.side,updatedAt:Date.now()
-});
-}
+let db;
+let lastId = null;
+
+const worker = new Worker("./rapfi-worker.js");
+
+worker.onmessage = async event => {
+  const d = event.data || {};
+
+  if (d.type === "loading") {
+    $("engine").textContent =
+      d.message || "Rapfi 로딩 중...";
+  }
+
+  if (d.type === "ready") {
+    $("engine").textContent =
+      "Rapfi 준비 완료";
+  }
+
+  if (d.type === "thinking") {
+    $("engine").textContent =
+      "분석 중...";
+  }
+
+  if (d.type === "log") {
+    $("log").textContent = (
+      $("log").textContent + "\n" + (d.message || "")
+    ).slice(-5000);
+  }
+
+  if (d.type === "error") {
+    $("engine").textContent =
+      "엔진 오류: " + (d.message || "원인 불명");
+  }
+
+  if (d.type === "result") {
+    $("move").textContent = d.coord;
+    $("detail").textContent =
+      "분석 완료 · 자동 착수 안 함";
+    $("engine").textContent = "추천 완료";
+
+    if (db) {
+      await set(
+        ref(db, "omok_apex/result"),
+        {
+          requestId: d.requestId,
+          coord: d.coord,
+          x: d.x,
+          y: d.y,
+          side: d.side,
+          updatedAt: Date.now()
+        }
+      );
+    }
+  }
 };
 
-try{
-const app=initializeApp(config);
-const auth=getAuth(app);
-db=getDatabase(app);
-await signInAnonymously(auth);
-$("status").textContent="Firebase 연결 성공 · 보드 대기 중";
+worker.onerror = event => {
+  $("engine").textContent =
+    "Worker 오류: " +
+    (event.message || "스크립트 로드 실패");
+};
 
-onValue(ref(db,"omok_apex/board"),snap=>{
-const d=snap.val();
-if(!d||typeof d.board!=="string"||d.board.length!==225)return;
-if(d.requestId===lastId)return;
-lastId=d.requestId;
-$("board").textContent=d.board.match(/.{1,15}/g).join("\n");
-$("move").textContent="...";
-$("detail").textContent="보드 수신";
-worker.postMessage({
-type:"board",
-board:d.board,
-side:d.side,
-rule:d.rule,
-requestId:d.requestId
-});
-});
-}catch(e){
-$("status").textContent="오류: "+e.message;
+worker.postMessage({ type: "init" });
+
+try {
+  const app = initializeApp(config);
+  const auth = getAuth(app);
+  db = getDatabase(app);
+
+  await signInAnonymously(auth);
+
+  $("status").textContent =
+    "Firebase 연결 성공 · 보드 대기 중";
+
+  onValue(ref(db, "omok_apex/board"), snapshot => {
+    const d = snapshot.val();
+
+    if (
+      !d ||
+      typeof d.board !== "string" ||
+      d.board.length !== 225 ||
+      d.requestId === lastId
+    ) return;
+
+    lastId = d.requestId;
+
+    $("board").textContent =
+      d.board.match(/.{1,15}/g).join("\n");
+
+    $("move").textContent = "...";
+    $("detail").textContent = "보드 수신";
+
+    worker.postMessage({
+      type: "board",
+      board: d.board,
+      side: d.side,
+      rule: d.rule,
+      requestId: d.requestId
+    });
+  });
+
+} catch (error) {
+  $("status").textContent =
+    "Firebase 오류: " + error.message;
 }
 </script>
+
 </body>
 </html>
+z
