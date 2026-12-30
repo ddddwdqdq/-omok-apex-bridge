@@ -2,13 +2,13 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const BASE =
-  "https://ddddwdqdq.github.io/-omok-apex-bridge";
+const BASE = "https://ddddwdqdq.github.io/-omok-apex-bridge";
 
 const DATA_SIZE = 40382079;
 const THINK_TIME = 10000;
 const MAX_DEPTH = 64;
 const THREADS = 1;
+const JOB_TIMEOUT = 25000;
 
 const DATA_URL = BASE + "/rapfi-single-simd128.data";
 const WASM_URL = BASE + "/rapfi-single-simd128.wasm";
@@ -17,21 +17,8 @@ const JS_URL = BASE + "/rapfi-single-simd128.js";
 let engine = null;
 let initPromise = null;
 let activeJob = null;
-
 let dataBuffer = null;
 let wasmPath = null;
-
-function response(status, body) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      "Content-Type": "application/json",
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type"
-    }
-  });
-}
 
 async function download(url) {
   const r = await fetch(url);
@@ -49,6 +36,7 @@ async function initialize() {
 
   initPromise = (async () => {
     const dir = "/tmp/omok-apex";
+
     fs.mkdirSync(dir, { recursive: true });
 
     const jsPath = path.join(dir, "rapfi.js");
@@ -82,11 +70,14 @@ async function initialize() {
 
     engine = await RapfiFactory({
       locateFile(file) {
-        if (file.endsWith(".wasm")) return wasmPath;
+        if (file.endsWith(".wasm")) {
+          return wasmPath;
+        }
+
         return path.join(dir, file);
       },
 
-      getPreloadedPackage(name, size) {
+      getPreloadedPackage() {
         return dataBuffer;
       },
 
@@ -99,13 +90,17 @@ async function initialize() {
         const x = Number(match[1]);
         const y = Number(match[2]);
 
-        if (x < 0 || x >= 15 || y < 0 || y >= 15) {
+        if (
+          x < 0 || x >= 15 ||
+          y < 0 || y >= 15
+        ) {
           return;
         }
 
         const job = activeJob;
+
         activeJob = null;
-        job.done = true;
+        clearTimeout(job.timer);
 
         job.resolve({
           ok: true,
@@ -130,6 +125,15 @@ async function initialize() {
 
       onAbort(reason) {
         console.error("Rapfi abort:", reason);
+
+        if (activeJob) {
+          const job = activeJob;
+          activeJob = null;
+          clearTimeout(job.timer);
+          job.reject(
+            new Error("RAPFI_ABORT: " + String(reason))
+          );
+        }
       }
     });
 
@@ -146,6 +150,33 @@ async function initialize() {
   }
 }
 
+function parseAndSortStones(board, side) {
+  const stones = [];
+
+  for (let y = 0; y < 15; y++) {
+    for (let x = 0; x < 15; x++) {
+      const ch = board[y * 15 + x];
+
+      if (ch === ".") continue;
+
+      const color = ch === "b" ? 1 : 2;
+
+      stones.push({
+        x,
+        y,
+        field: color === side ? 1 : 2
+      });
+    }
+  }
+
+  // X 오름차순, 같은 X에서는 Y 오름차순
+  stones.sort((a, b) =>
+    (a.x - b.x) || (a.y - b.y)
+  );
+
+  return stones;
+}
+
 async function analyze(job) {
   if (activeJob) {
     throw new Error("ENGINE_BUSY");
@@ -159,21 +190,41 @@ async function analyze(job) {
     throw new Error("INVALID_BOARD");
   }
 
-  const rapfi = await initialize();
+  const side = Number(job.side);
 
-  const side = Number(job.side) === 2 ? 2 : 1;
-  const rule = String(job.rule || "freestyle").toLowerCase();
+  if (side !== 1 && side !== 2) {
+    throw new Error("INVALID_SIDE");
+  }
+
+  const rule = String(
+    job.rule || "freestyle"
+  ).toLowerCase();
 
   const ruleNumber =
     rule === "korean" || rule === "renju" ? 4 :
     rule === "standard" ? 1 : 0;
 
+  const stones = parseAndSortStones(
+    job.board,
+    side
+  );
+
+  const rapfi = await initialize();
+
   return await new Promise((resolve, reject) => {
     const current = {
       requestId: job.requestId || "",
       resolve,
-      done: false
+      reject,
+      timer: null
     };
+
+    current.timer = setTimeout(() => {
+      if (activeJob !== current) return;
+
+      activeJob = null;
+      reject(new Error("RAPFI_TIMEOUT"));
+    }, JOB_TIMEOUT);
 
     activeJob = current;
 
@@ -186,43 +237,36 @@ async function analyze(job) {
 
       rapfi.sendCommand("BOARD");
 
-      for (let y = 0; y < 15; y++) {
-        for (let x = 0; x < 15; x++) {
-          const stone = job.board[y * 15 + x];
-
-          if (stone === ".") continue;
-
-          const color = stone === "b" ? 1 : 2;
-          const field = color === side ? 1 : 2;
-
-          rapfi.sendCommand(`${x},${y},${field}`);
-        }
+      // 정렬된 좌표 순서로 모든 돌 전달
+      for (const stone of stones) {
+        rapfi.sendCommand(
+          `${stone.x},${stone.y},${stone.field}`
+        );
       }
 
       rapfi.sendCommand("DONE");
 
     } catch (e) {
-      if (current.done) {
-        engine = null;
-        return;
+      if (activeJob === current) {
+        activeJob = null;
+        clearTimeout(current.timer);
+        reject(e);
       }
-
-      activeJob = null;
-      engine = null;
-      reject(e);
     }
   });
 }
 
 exports.handler = async (event) => {
+  const corsHeaders = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type"
+  };
+
   if (event.httpMethod === "OPTIONS") {
     return {
       statusCode: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type"
-      },
+      headers: corsHeaders,
       body: ""
     };
   }
@@ -230,7 +274,11 @@ exports.handler = async (event) => {
   if (event.httpMethod !== "POST") {
     return {
       statusCode: 405,
-      body: JSON.stringify({ error: "POST_ONLY" })
+      headers: corsHeaders,
+      body: JSON.stringify({
+        ok: false,
+        error: "POST_ONLY"
+      })
     };
   }
 
@@ -241,8 +289,8 @@ exports.handler = async (event) => {
     return {
       statusCode: 200,
       headers: {
-        "Content-Type": "application/json",
-        "Access-Control-Allow-Origin": "*"
+        ...corsHeaders,
+        "Content-Type": "application/json"
       },
       body: JSON.stringify(result)
     };
@@ -253,8 +301,8 @@ exports.handler = async (event) => {
     return {
       statusCode: 500,
       headers: {
-        "Content-Type": "application/json",
-        "Access-Control-Allow-Origin": "*"
+        ...corsHeaders,
+        "Content-Type": "application/json"
       },
       body: JSON.stringify({
         ok: false,
